@@ -58,8 +58,11 @@ export default function Dashboard() {
     }
   };
 
+  const searchVersion = useRef(0);
   const handleSearch = async (query: string) => {
-    setSearchQuery(query);
+    if (searching) return;
+    const version = ++searchVersion.current;
+    query = query.trim();
     if (!query || query.trim().length < 3) {
       setSearchResults([]);
       return;
@@ -67,9 +70,14 @@ export default function Dashboard() {
     setSearching(true);
     try {
       const res = await axios.get(`/api/geocode/search?q=${encodeURIComponent(query)}`);
+      if (version !== searchVersion.current) return;
       setSearchResults(res.data || []);
+      if (!res.data?.length) toast.error("No locations found.");
     } catch (err) {
-      console.error("Search failed", err);
+      if (version === searchVersion.current) {
+        toast.error(axios.isAxiosError(err) && err.response?.status === 429
+          ? "Location search is busy. Try again later." : "Location search failed.");
+      }
     } finally {
       setSearching(false);
     }
@@ -386,11 +394,24 @@ export default function Dashboard() {
                <Search className="h-4 w-4 text-slate-400 mr-2" />
                <input 
                   type="text" 
-                  placeholder="Search live city/area (e.g., Kharar)" 
+                  placeholder="City or area (3+ characters)"
                   value={searchQuery}
-                  onChange={(e) => handleSearch(e.target.value)}
+                  onChange={(e) => {
+                    searchVersion.current++;
+                    setSearchQuery(e.target.value);
+                    setSearchResults([]);
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      void handleSearch(searchQuery);
+                    }
+                  }}
                   className="w-full text-sm bg-transparent outline-none text-slate-700 placeholder-slate-400"
                />
+               <button type="button" disabled={searching || searchQuery.trim().length < 3}
+                 className="text-sm font-semibold text-emerald-700 disabled:opacity-50"
+                 onClick={() => void handleSearch(searchQuery)}>Search</button>
                {searching && (
                  <div className="animate-spin rounded-full h-3.5 w-3.5 border-2 border-emerald-500 border-t-transparent"></div>
                )}
