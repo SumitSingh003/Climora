@@ -96,13 +96,13 @@ async function startServer() {
                   // Use Open-Meteo (Highly accurate 500m atmospheric model representation for that coordinate)
                   const [airRep, weatherRep] = await Promise.all([
                       publicGet(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lng}&current=us_aqi,pm2_5,pm10,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone`),
-                      publicGet(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,wind_speed_10m`)
+                      publicGet(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,wind_speed_10m&wind_speed_unit=ms`).catch(() => null)
                   ]);
 
                   const airCurrent = airRep.data?.current;
-                  const weatherCurrent = weatherRep.data?.current;
+                  const weatherCurrent = weatherRep?.data?.current;
 
-                  if (airCurrent) {
+                  if (Number.isFinite(airCurrent?.us_aqi) && airCurrent.us_aqi >= 0) {
                       res.json({
                           status: 'ok',
                           data: {
@@ -118,8 +118,8 @@ async function startServer() {
                                   no2: { v: airCurrent.nitrogen_dioxide },
                                   co: { v: airCurrent.carbon_monoxide },
                                   so2: { v: airCurrent.sulphur_dioxide },
-                                  t: { v: weatherCurrent?.temperature_2m || 0 },
-                                  w: { v: weatherCurrent?.wind_speed_10m || 0 }
+                                  t: { v: weatherCurrent?.temperature_2m },
+                                  w: { v: weatherCurrent?.wind_speed_10m }
                               }
                           }
                       });
@@ -133,10 +133,14 @@ async function startServer() {
 
           const apiKey = process.env.WAQI_API_KEY;
           if(!apiKey) {
-             res.json({ data: { aqi: 120, city: { name: city }, dominentpol: 'pm25', iaqi: { pm25: { v: 120 }, pm10: { v: 60 } } } }); // Mock
+             res.status(503).json({ error: 'AQI unavailable' });
              return;
           }
           const response = await axios.get(`https://api.waqi.info/feed/${city}/?token=${apiKey}`);
+          if (response.data?.status !== 'ok' || !Number.isFinite(response.data.data?.aqi) || response.data.data.aqi < 0) {
+              res.status(503).json({ error: 'AQI unavailable' });
+              return;
+          }
           res.json(response.data);
       } catch (err) {
         console.error(err);
@@ -153,13 +157,13 @@ async function startServer() {
               // Fetch coordinates specific localized air quality from Open-Meteo (mathematically interpolated for actual coordinates)
               const [airRep, weatherRep] = await Promise.all([
                   publicGet(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lng}&current=us_aqi,pm2_5,pm10,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone`),
-                  publicGet(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,wind_speed_10m`)
+                  publicGet(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,wind_speed_10m&wind_speed_unit=ms`).catch(() => null)
               ]);
 
               const airCurrent = airRep.data?.current;
-              const weatherCurrent = weatherRep.data?.current;
+              const weatherCurrent = weatherRep?.data?.current;
 
-              if (airCurrent) {
+              if (Number.isFinite(airCurrent?.us_aqi) && airCurrent.us_aqi >= 0) {
                   // Format data as a direct layout-safe match for the AQI dashboard
                   res.json({
                       status: 'ok',
@@ -176,8 +180,8 @@ async function startServer() {
                               no2: { v: airCurrent.nitrogen_dioxide },
                               co: { v: airCurrent.carbon_monoxide },
                               so2: { v: airCurrent.sulphur_dioxide },
-                              t: { v: weatherCurrent?.temperature_2m || 0 },
-                              w: { v: weatherCurrent?.wind_speed_10m || 0 }
+                              t: { v: weatherCurrent?.temperature_2m },
+                              w: { v: weatherCurrent?.wind_speed_10m }
                           }
                       }
                   });
@@ -191,10 +195,14 @@ async function startServer() {
           // Fallback to WAQI
           const apiKey = process.env.WAQI_API_KEY;
           if(!apiKey) {
-             res.json({ data: { aqi: 85, city: { name: 'Mock Location' }, dominentpol: 'pm25', iaqi: { pm25: { v: 85 }, pm10: { v: 40 } } } }); // Mock
+             res.status(503).json({ error: 'AQI unavailable' });
              return;
           }
           const response = await axios.get(`https://api.waqi.info/feed/geo:${lat};${lng}/?token=${apiKey}`);
+          if (response.data?.status !== 'ok' || !Number.isFinite(response.data.data?.aqi) || response.data.data.aqi < 0) {
+              res.status(503).json({ error: 'AQI unavailable' });
+              return;
+          }
           res.json(response.data);
       } catch (err) {
         console.error(err);

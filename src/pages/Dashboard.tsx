@@ -1,3 +1,4 @@
+import { currentAir } from '../utils/currentAir';
 import { useState, useEffect, useRef, useMemo } from 'react';
 import axios from 'axios';
 import { motion } from 'framer-motion';
@@ -33,9 +34,12 @@ export default function Dashboard() {
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [searching, setSearching] = useState(false);
 
+  const selection = useRef(0);
   const fetchLocationName = async (lat: number, lng: number) => {
     try {
+      const version = selection.current;
       const res = await axios.get(`/api/geocode/reverse?lat=${lat}&lng=${lng}`);
+      if (version !== selection.current) return;
       if (res.data) {
         const address = res.data.address;
         if (address) {
@@ -84,6 +88,8 @@ export default function Dashboard() {
   };
 
   const selectSearchResult = (result: any) => {
+    selection.current++;
+    setError('');
     const lat = parseFloat(result.lat);
     const lon = parseFloat(result.lon);
     setLocation({ lat, lng: lon });
@@ -104,17 +110,21 @@ export default function Dashboard() {
   };
 
   const requestLocation = () => {
+    const version = ++selection.current;
     setLoading(true);
     setError('');
     if ("geolocation" in navigator) {
       navigator.geolocation.getCurrentPosition(
         (position) => {
+          if (version !== selection.current) return;
+          setResolvedLocationName('');
           const lat = position.coords.latitude;
           const lng = position.coords.longitude;
           setLocation({ lat, lng });
           fetchLocationName(lat, lng);
         },
         (err) => {
+          if (version !== selection.current) return;
           setError("Location access denied or timed out. Feel free to search manually below!");
           setLocation({ lat: 28.6139, lng: 77.2090 }); // Default to New Delhi
           setResolvedLocationName('New Delhi');
@@ -135,26 +145,52 @@ export default function Dashboard() {
   useEffect(() => {
     if (location) {
       alertTriggered.current = false;
-      fetchAqi(location.lat, location.lng);
+      const { lat, lng } = location;
+      const version = selection.current;
+      let active = true;
+      const latest = () => active && version === selection.current;
+      setLoading(false);
+      setAqiData(null);
+      setFetchingAir(true);
+      setWeatherData(null);
+      setHistoricalAqi([]);
+      setAqiForecast([]);
+
+      currentAir(lat, lng).then(data => {
+        if (!latest()) return;
+        setAqiData(data);
+        triggerAlert(data.aqi, data);
+      }).catch(() => {
+        if (latest()) setError('Current AQI unavailable here. Try again later.');
+      }).finally(() => {
+        if (latest()) setFetchingAir(false);
+      });
+      fetchWeather(lat, lng, latest);
+      fetchForecast(lat, lng, latest);
+      return () => { active = false; };
     }
   }, [location]);
 
+  const [fetchingAir, setFetchingAir] = useState(true);
   const [aqiForecast, setAqiForecast] = useState<any[]>([]);
   const [historicalAqi, setHistoricalAqi] = useState<any[]>([]);
 
-  const fetchAqi = async (lat: number, lng: number) => {
+  const fetchWeather = async (lat: number, lng: number, latest: () => boolean) => {
     try {
       const weatherRes = await axios.get(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current_weather=true`);
-      if (weatherRes.data && weatherRes.data.current_weather) {
+      if (latest() && weatherRes.data && weatherRes.data.current_weather) {
           setWeatherData(weatherRes.data.current_weather);
       }
     } catch (e) {
       console.error("Failed to fetch weather data", e);
     }
 
+  };
+
+  const fetchForecast = async (lat: number, lng: number, latest: () => boolean) => {
     try {
       const customPred = await getCustomForecast(lat, lng);
-      if (customPred && customPred.predictions) {
+      if (latest() && customPred && customPred.predictions) {
          const today = new Date();
          const futureDays = [1, 2, 3].map(offset => {
            const nextDay = new Date();
@@ -173,24 +209,6 @@ export default function Dashboard() {
        console.error("Failed to fetch custom AQI forecast", e);
     }
 
-    try {
-      const res = await axios.get(`/api/aqi/geo/${lat}/${lng}`);
-      if (res.data && res.data.data) {
-          const fetchedAqi = res.data.data.aqi;
-          setAqiData(res.data.data);
-          
-          // Notifications Logic
-          triggerAlert(fetchedAqi, res.data.data);
-
-
-      } else {
-          setError("Failed to parse AQI data");
-      }
-    } catch (err) {
-      setError("Failed to fetch AQI data");
-    } finally {
-      setLoading(false);
-    }
   };
 
   const triggerAlert = (aqiValue: number, data: any, forceTest: boolean = false) => {
@@ -210,8 +228,8 @@ export default function Dashboard() {
     if ((aqiValue >= threshold && !alertTriggered.current) || forceTest) {
        if (!forceTest) alertTriggered.current = true;
        const message = isSensitive 
-          ? `AQI is ${aqiValue}. Because of your profile (${conditionsStr}), you are at high risk. Wear a mask and limit outdoor activities!`
-          : `AQI is ${aqiValue} (${getAqiStatus(aqiValue)}). Wear a mask and limit outdoor activities.`;
+          ? `AQI is ${aqiValue ?? '—'}. Because of your profile (${conditionsStr}), you are at high risk. Wear a mask and limit outdoor activities!`
+          : `AQI is ${aqiValue ?? '—'} (${getAqiStatus(aqiValue)}). Wear a mask and limit outdoor activities.`;
 
        // In-app alert
        toast.error('Health & Pollution Warning', {
@@ -327,9 +345,9 @@ export default function Dashboard() {
 
   if (loading) return <div className="p-8 text-center text-slate-400 font-medium">Loading Dashboard Data...</div>;
 
-  const aqiValue = aqiData?.aqi || 0;
-  const aqiColorClass = getAqiColor(aqiValue);
-  const aqiStatus = getAqiStatus(aqiValue);
+  const aqiValue = aqiData?.aqi ?? null;
+  const aqiColorClass = aqiValue == null ? 'text-slate-600 bg-slate-50 border-slate-200' : getAqiColor(aqiValue);
+  const aqiStatus = aqiValue == null ? (fetchingAir ? 'Loading…' : 'Unavailable') : getAqiStatus(aqiValue);
 
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-6">
@@ -347,7 +365,7 @@ export default function Dashboard() {
                  )}
                  {aqiData?.isLocalEstimate && (
                    <span className="text-emerald-600 font-medium ml-2 text-[10px] bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100 uppercase tracking-wider inline-block">
-                     Direct Location Estimate
+                     Open-Meteo estimate
                    </span>
                  )}
                </span>
@@ -450,7 +468,7 @@ export default function Dashboard() {
          {/* AQI Main Card */}
          <div className={`md:col-span-1 rounded-2xl border p-6 flex flex-col items-center justify-center text-center space-y-4 ${aqiColorClass}`}>
             <h3 className="text-sm font-semibold uppercase tracking-wider opacity-80">Current AQI</h3>
-            <div className="text-6xl font-black tracking-tighter">{aqiValue}</div>
+            <div className="text-6xl font-black tracking-tighter">{aqiValue ?? '—'}</div>
             <div className="text-lg font-medium px-4 py-1 rounded-full bg-white/50 backdrop-blur-sm">
                {aqiStatus}
             </div>
@@ -460,26 +478,26 @@ export default function Dashboard() {
          <div className="md:col-span-2 grid grid-cols-2 lg:grid-cols-3 gap-4">
             <div className="bg-white p-4 rounded-3xl shadow-sm border border-slate-100 flex flex-col justify-center text-center">
                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wide mb-1">PM2.5</div>
-               <div className="text-2xl font-bold text-slate-800">{aqiData?.iaqi?.pm25?.v || '--'} <span className="text-[10px] font-normal text-slate-500">µg/m³</span></div>
+               <div className="text-2xl font-bold text-slate-800">{aqiData?.iaqi?.pm25?.v ?? '--'} <span className="text-[10px] font-normal text-slate-500">µg/m³</span></div>
             </div>
             <div className="bg-white p-4 rounded-3xl shadow-sm border border-slate-100 flex flex-col justify-center text-center">
                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wide mb-1">PM10</div>
-               <div className="text-2xl font-bold text-slate-800">{aqiData?.iaqi?.pm10?.v || '--'} <span className="text-[10px] font-normal text-slate-500">µg/m³</span></div>
+               <div className="text-2xl font-bold text-slate-800">{aqiData?.iaqi?.pm10?.v ?? '--'} <span className="text-[10px] font-normal text-slate-500">µg/m³</span></div>
             </div>
             <div className="bg-white p-4 rounded-3xl shadow-sm border border-slate-100 flex flex-col justify-center text-center">
                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wide mb-1">O3 (Ozone)</div>
-               <div className="text-2xl font-bold text-slate-800">{aqiData?.iaqi?.o3?.v || '--'}</div>
+               <div className="text-2xl font-bold text-slate-800">{aqiData?.iaqi?.o3?.v ?? '--'}</div>
             </div>
             <div className="bg-white p-4 rounded-3xl shadow-sm border border-slate-100 flex flex-col justify-center text-center">
                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wide mb-1">NO2</div>
-               <div className="text-2xl font-bold text-slate-800">{aqiData?.iaqi?.no2?.v || '--'}</div>
+               <div className="text-2xl font-bold text-slate-800">{aqiData?.iaqi?.no2?.v ?? '--'}</div>
             </div>
             <div className="bg-white p-4 rounded-3xl shadow-sm border border-slate-100 flex flex-col justify-center text-center">
                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wide mb-1 flex items-center justify-center">
                  <Thermometer className="h-3 w-3 text-slate-400 mr-1" /> Temperature
                </div>
                <div className="text-2xl font-bold text-slate-800">
-                 {aqiData?.iaqi?.t?.v || '--'}°C
+                 {aqiData?.iaqi?.t?.v ?? weatherData?.temperature ?? '--'}°C
                </div>
             </div>
             <div className="bg-white p-4 rounded-3xl shadow-sm border border-slate-100 flex flex-col justify-center text-center">
@@ -518,21 +536,21 @@ export default function Dashboard() {
           <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
              <h3 className="text-sm font-bold text-slate-800 mb-4 px-2 tracking-tight">Live Pollution Map</h3>
              <div className="h-80 w-full rounded-2xl overflow-hidden border border-slate-100">
-                <MapContainer center={[location.lat, location.lng]} zoom={11} scrollWheelZoom={false} style={{ height: '100%', width: '100%' }}>
+                <MapContainer key={`${location.lat},${location.lng}`} center={[location.lat, location.lng]} zoom={11} scrollWheelZoom={false} style={{ height: '100%', width: '100%' }}>
                    <TileLayer
                       attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
                       url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                    />
                    <Marker position={[location.lat, location.lng]}>
                       <Popup>
-                         {resolvedLocationName || 'Selected Location'}. AQI: {aqiValue}
+                         {resolvedLocationName || 'Selected Location'}. AQI: {aqiValue ?? '—'}
                       </Popup>
                    </Marker>
-                   <Circle 
+                   {aqiValue != null && <Circle
                       center={[location.lat, location.lng]} 
                       radius={5000} 
                       pathOptions={{ color: aqiValue > 100 ? '#e11d48' : '#10b981', fillColor: aqiValue > 100 ? '#e11d48' : '#10b981', fillOpacity: 0.2 }}
-                   />
+                   />}
                 </MapContainer>
              </div>
           </div>
