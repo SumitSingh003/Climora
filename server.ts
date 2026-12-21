@@ -5,10 +5,17 @@ import mongoose from 'mongoose';
 import { GoogleGenAI } from '@google/genai';
 import axios from 'axios';
 import { authRouter, userRouter, carbonRouter } from './server_routes';
+import { publicGet } from './provider';
+
+function busy(res: express.Response, error: any) {
+  if (!error?.seconds) return false;
+  res.set('Retry-After', String(error.seconds)).status(429).json({ error: 'Try again later' });
+  return true;
+}
 
 async function startServer() {
   const app = express();
-  const PORT = process.env.PORT || 3000;
+  const PORT = Number(process.env.PORT || 3000);
 
   app.use(express.json());
 
@@ -77,7 +84,7 @@ async function startServer() {
           
           try {
               // Use OpenStreetMap Nominatim to first search for the coordinates of this city
-              const geocodeResponse = await axios.get(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(city)}&limit=1`, {
+              const geocodeResponse = await publicGet(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(city)}&limit=1`, {
                   headers: { 'User-Agent': 'Climora/1.0 (contact@climora.app)' }
               });
               
@@ -88,8 +95,8 @@ async function startServer() {
                   
                   // Use Open-Meteo (Highly accurate 500m atmospheric model representation for that coordinate)
                   const [airRep, weatherRep] = await Promise.all([
-                      axios.get(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lng}&current=us_aqi,pm2_5,pm10,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone`),
-                      axios.get(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,wind_speed_10m`)
+                      publicGet(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lng}&current=us_aqi,pm2_5,pm10,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone`),
+                      publicGet(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,wind_speed_10m`)
                   ]);
 
                   const airCurrent = airRep.data?.current;
@@ -120,6 +127,7 @@ async function startServer() {
                   }
               }
           } catch (cityResolveErr) {
+              if (!process.env.WAQI_API_KEY && busy(res, cityResolveErr)) return;
               console.warn('City resolution to OpenMeteo failed, falling back to WAQI:', cityResolveErr);
           }
 
@@ -144,8 +152,8 @@ async function startServer() {
           try {
               // Fetch coordinates specific localized air quality from Open-Meteo (mathematically interpolated for actual coordinates)
               const [airRep, weatherRep] = await Promise.all([
-                  axios.get(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lng}&current=us_aqi,pm2_5,pm10,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone`),
-                  axios.get(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,wind_speed_10m`)
+                  publicGet(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lng}&current=us_aqi,pm2_5,pm10,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone`),
+                  publicGet(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,wind_speed_10m`)
               ]);
 
               const airCurrent = airRep.data?.current;
@@ -176,6 +184,7 @@ async function startServer() {
                   return;
               }
           } catch (openMeteoErr) {
+              if (!process.env.WAQI_API_KEY && busy(res, openMeteoErr)) return;
               console.warn('OpenMeteo fetch failed, falling back to WAQI:', openMeteoErr);
           }
 
@@ -201,13 +210,14 @@ async function startServer() {
               res.status(400).json({ error: 'lat and lng parameters are required' });
               return;
           }
-          const response = await axios.get(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=14`, {
+          const response = await publicGet(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=14`, {
               headers: {
                   'User-Agent': 'Climora/1.0 (contact@climora.app)'
               }
           });
           res.json(response.data);
       } catch (err) {
+          if (busy(res, err)) return;
           console.error('Reverse Geocode Error:', err);
           res.status(500).json({ error: 'Failed to reverse geocode' });
       }
@@ -221,13 +231,14 @@ async function startServer() {
               res.status(400).json({ error: 'q parameter is required' });
               return;
           }
-          const response = await axios.get(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(String(q))}&limit=5`, {
+          const response = await publicGet(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(String(q))}&limit=5`, {
               headers: {
                   'User-Agent': 'Climora/1.0 (contact@climora.app)'
               }
           });
           res.json(response.data);
       } catch (err) {
+          if (busy(res, err)) return;
           console.error('Geocode Search Error:', err);
           res.status(500).json({ error: 'Failed to search location' });
       }
